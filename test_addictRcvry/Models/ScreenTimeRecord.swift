@@ -175,3 +175,72 @@ enum AppCategory: String, CaseIterable, Codable {
         }
     }
 }
+
+// MARK: - Sync Request/Response Models
+
+struct SyncRequest: Codable {
+    let dailySummaries: [SyncDailySummary]
+}
+
+struct SyncDailySummary: Codable {
+    let date: String
+    let appRecords: [SyncAppRecord]
+}
+
+struct SyncAppRecord: Codable {
+    let bundleId: String
+    let appName: String
+    let category: String
+    let totalSeconds: Int
+    let sessions: [SyncSession]
+}
+
+struct SyncSession: Codable {
+    let startTime: String
+    let endTime: String
+    let durationSeconds: Int
+}
+
+struct SyncResponse: Codable {
+    let success: Bool
+    let message: String
+    let data: SyncResponseData?
+}
+
+struct SyncResponseData: Codable {
+    let createdCount: Int
+    let updatedCount: Int
+    let errors: [String]?
+}
+
+struct ExportResponse: Codable {
+    let success: Bool
+    let data: ExportData?
+}
+
+struct ExportData: Codable {
+    let exportedAt: String
+    let recordCount: Int
+    let dayCount: Int
+    let dailySummaries: [ExportDailySummary]
+}
+
+struct ExportDailySummary: Codable {
+    let date: String
+    let totalSeconds: Int
+    let appRecords: [ExportAppRecord]
+}
+
+struct ExportAppRecord: Codable {
+    let appName: String
+    let bundleId: String?
+    let category: String
+    let totalSeconds: Int
+    let sessions: [ExportSession]
+}
+
+struct ExportSession: Codable {
+    let startTime: String
+    let endTime: String
+    let durationSeconds: Int
+}

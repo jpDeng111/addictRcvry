@@ -17,5 +17,7 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSFamilyControlsUsageDescription</key>
+	<string>This app needs Screen Time access to automatically track your app usage and help you manage your screen time.</string>
 </dict>
 </plist>

@@ -425,4 +425,216 @@ router.delete('/record/:id', authMiddleware, async (req: AuthRequest, res: Respo
   }
 });
 
+// @route   POST /api/screentime/sync
+// @desc    Bulk sync screen time records from device
+// @access  Private
+router.post('/sync', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { records, dailySummaries } = req.body;
+    const userId = new mongoose.Types.ObjectId(req.userId);
+    
+    let createdCount = 0;
+    let updatedCount = 0;
+    let errors: string[] = [];
+    
+    // Process individual records if provided
+    if (records && Array.isArray(records)) {
+      for (const record of records) {
+        try {
+          const { appName, bundleId, category, duration, startTime, endTime, date } = record;
+          
+          // Check if record already exists (same user, app, and time range)
+          const existingRecord = await ScreenTimeRecord.findOne({
+            userId,
+            appName,
+            startTime: new Date(startTime),
+            endTime: new Date(endTime)
+          });
+          
+          if (existingRecord) {
+            // Update existing record
+            existingRecord.duration = duration;
+            existingRecord.category = category || existingRecord.category;
+            await existingRecord.save();
+            updatedCount++;
+          } else {
+            // Create new record
+            const newRecord = new ScreenTimeRecord({
+              userId,
+              appName,
+              bundleId: bundleId || '',
+              category: category || 'Other',
+              duration: Math.round(duration),
+              startTime: new Date(startTime),
+              endTime: new Date(endTime),
+              date: date || getDateString(new Date(startTime))
+            });
+            await newRecord.save();
+            createdCount++;
+          }
+        } catch (err: any) {
+          errors.push(`Failed to sync record: ${err.message}`);
+        }
+      }
+    }
+    
+    // Process daily summaries if provided
+    if (dailySummaries && Array.isArray(dailySummaries)) {
+      for (const summary of dailySummaries) {
+        try {
+          const { date, appRecords } = summary;
+          
+          if (appRecords && Array.isArray(appRecords)) {
+            for (const appRecord of appRecords) {
+              const { bundleId, appName, category, totalSeconds, sessions } = appRecord;
+              
+              // Process each session
+              if (sessions && Array.isArray(sessions)) {
+                for (const session of sessions) {
+                  const { startTime, endTime, durationSeconds } = session;
+                  
+                  const existingRecord = await ScreenTimeRecord.findOne({
+                    userId,
+                    appName,
+                    startTime: new Date(startTime),
+                    endTime: new Date(endTime)
+                  });
+                  
+                  if (!existingRecord) {
+                    const newRecord = new ScreenTimeRecord({
+                      userId,
+                      appName,
+                      bundleId: bundleId || '',
+                      category: category || 'Other',
+                      duration: durationSeconds,
+                      startTime: new Date(startTime),
+                      endTime: new Date(endTime),
+                      date
+                    });
+                    await newRecord.save();
+                    createdCount++;
+                  }
+                }
+              } else {
+                // No sessions, create aggregate record
+                const endTime = new Date();
+                const startTime = new Date(endTime.getTime() - totalSeconds * 1000);
+                
+                const existingAggregate = await ScreenTimeRecord.findOne({
+                  userId,
+                  appName,
+                  date
+                });
+                
+                if (existingAggregate) {
+                  existingAggregate.duration = totalSeconds;
+                  await existingAggregate.save();
+                  updatedCount++;
+                } else {
+                  const newRecord = new ScreenTimeRecord({
+                    userId,
+                    appName,
+                    bundleId: bundleId || '',
+                    category: category || 'Other',
+                    duration: totalSeconds,
+                    startTime,
+                    endTime,
+                    date
+                  });
+                  await newRecord.save();
+                  createdCount++;
+                }
+              }
+            }
+          }
+        } catch (err: any) {
+          errors.push(`Failed to sync summary: ${err.message}`);
+        }
+      }
+    }
+    
+    res.json({
+      success: true,
+      message: `Sync completed: ${createdCount} created, ${updatedCount} updated`,
+      data: {
+        createdCount,
+        updatedCount,
+        errors: errors.length > 0 ? errors : undefined
+      }
+    });
+  } catch (error: any) {
+    console.error('Sync error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error during sync'
+    });
+  }
+});
+
+// @route   GET /api/screentime/export
+// @desc    Export all screen time data for backup
+// @access  Private
+router.get('/export', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = new mongoose.Types.ObjectId(req.userId);
+    
+    const records = await ScreenTimeRecord.find({ userId })
+      .sort({ date: -1, startTime: -1 });
+    
+    // Group by date
+    const dailySummaries: { [key: string]: any } = {};
+    
+    records.forEach(record => {
+      if (!dailySummaries[record.date]) {
+        dailySummaries[record.date] = {
+          date: record.date,
+          totalSeconds: 0,
+          appRecords: {}
+        };
+      }
+      
+      dailySummaries[record.date].totalSeconds += record.duration;
+      
+      if (!dailySummaries[record.date].appRecords[record.appName]) {
+        dailySummaries[record.date].appRecords[record.appName] = {
+          appName: record.appName,
+          bundleId: record.bundleId,
+          category: record.category,
+          totalSeconds: 0,
+          sessions: []
+        };
+      }
+      
+      dailySummaries[record.date].appRecords[record.appName].totalSeconds += record.duration;
+      dailySummaries[record.date].appRecords[record.appName].sessions.push({
+        startTime: record.startTime,
+        endTime: record.endTime,
+        durationSeconds: record.duration
+      });
+    });
+    
+    // Convert to array format
+    const exportData = Object.values(dailySummaries).map((summary: any) => ({
+      ...summary,
+      appRecords: Object.values(summary.appRecords)
+    }));
+    
+    res.json({
+      success: true,
+      data: {
+        exportedAt: new Date().toISOString(),
+        recordCount: records.length,
+        dayCount: Object.keys(dailySummaries).length,
+        dailySummaries: exportData
+      }
+    });
+  } catch (error) {
+    console.error('Export error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error exporting data'
+    });
+  }
+});
+
 export default router;

@@ -131,6 +131,36 @@ class APIService {
         return try await get(path, authenticated: true)
     }
     
+    // MARK: - Sync Endpoints
+    
+    func syncDailySummaries(_ summaries: [DailyUsageSummary]) async throws -> SyncResponse {
+        let request = SyncRequest(dailySummaries: summaries.map { summary in
+            SyncDailySummary(
+                date: summary.date,
+                appRecords: summary.appRecords.map { record in
+                    SyncAppRecord(
+                        bundleId: record.bundleId,
+                        appName: record.appName,
+                        category: record.category,
+                        totalSeconds: record.totalSeconds,
+                        sessions: record.sessions.map { session in
+                            SyncSession(
+                                startTime: ISO8601DateFormatter().string(from: session.startTime),
+                                endTime: ISO8601DateFormatter().string(from: session.endTime),
+                                durationSeconds: session.durationSeconds
+                            )
+                        }
+                    )
+                }
+            )
+        })
+        return try await post("/screentime/sync", body: request, authenticated: true)
+    }
+    
+    func exportData() async throws -> ExportResponse {
+        return try await get("/screentime/export", authenticated: true)
+    }
+    
     // MARK: - Helper Methods
     
     private func get<T: Decodable>(_ path: String, authenticated: Bool = false) async throws -> T {

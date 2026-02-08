@@ -4,21 +4,48 @@ struct DashboardView: View {
     @ObservedObject var viewModel: ScreenTimeViewModel
     @ObservedObject var screenTimeService: ScreenTimeService
     @ObservedObject var authViewModel: AuthViewModel
+    @StateObject private var screenTimeAuth = ScreenTimeAuthService.shared
+    @StateObject private var scheduleManager = ActivityScheduleManager.shared
+    
+    private let usageStore = AppUsageStore.shared
     
     var body: some View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 20) {
+                    // Screen Time Authorization Banner (if not authorized)
+                    if !screenTimeAuth.isAuthorized {
+                        ScreenTimeAuthBanner()
+                    }
+                    
+                    // Auto-Tracking Status Card
+                    if screenTimeAuth.isAuthorized {
+                        MonitoringStatusCard(
+                            scheduleManager: scheduleManager,
+                            authService: screenTimeAuth
+                        )
+                    }
+                    
                     // Today's Summary Card
                     TodaySummaryCard(
                         stats: viewModel.todayStats,
-                        localTotal: screenTimeService.todayTotalSeconds
+                        localTotal: screenTimeService.todayTotalSeconds,
+                        autoTrackedTotal: usageStore.getTodayTotalSeconds(),
+                        isAutoTracking: scheduleManager.isMonitoring
                     )
                     
                     // Quick Actions
                     QuickActionsSection(screenTimeService: screenTimeService)
                     
-                    // Top Apps Today
+                    // Auto-tracked Apps
+                    if scheduleManager.isMonitoring {
+                        let todayApps = usageStore.getTodayAppUsage()
+                        if !todayApps.isEmpty {
+                            AutoTrackedAppsSection(apps: todayApps)
+                        }
+                    }
+                    
+                    // Top Apps Today (from API)
                     if let apps = viewModel.todayStats?.apps, !apps.isEmpty {
                         TopAppsSection(apps: Array(apps.prefix(5)))
                     }
@@ -66,25 +93,145 @@ struct DashboardView: View {
     }
 }
 
+// MARK: - Screen Time Auth Banner
+struct ScreenTimeAuthBanner: View {
+    @StateObject private var screenTimeAuth = ScreenTimeAuthService.shared
+    
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.title2)
+                    .foregroundColor(.orange)
+                
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Enable Auto Tracking")
+                        .font(.headline)
+                    Text("Automatically track your screen time")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                
+                Spacer()
+            }
+            
+            Button {
+                Task {
+                    await screenTimeAuth.requestAuthorization()
+                }
+            } label: {
+                Text("Enable")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+            }
+        }
+        .padding()
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color.orange.opacity(0.1))
+        )
+    }
+}
+
+// MARK: - Auto-Tracked Apps Section
+struct AutoTrackedAppsSection: View {
+    let apps: [AppUsageRecord]
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Auto-Tracked Apps")
+                    .font(.headline)
+                
+                Spacer()
+                
+                Text("Auto")
+                    .font(.caption2)
+                    .fontWeight(.medium)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.green.opacity(0.2))
+                    .foregroundColor(.green)
+                    .cornerRadius(4)
+            }
+            
+            VStack(spacing: 8) {
+                ForEach(apps.prefix(5)) { app in
+                    HStack {
+                        Circle()
+                            .fill(.green)
+                            .frame(width: 8, height: 8)
+                        
+                        Text(app.appName)
+                            .lineLimit(1)
+                        
+                        Spacer()
+                        
+                        Text(app.formattedDuration)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding()
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.green.opacity(0.05))
+            )
+        }
+    }
+}
+
 // MARK: - Today Summary Card
 struct TodaySummaryCard: View {
     let stats: TodayStats?
     let localTotal: Int
+    let autoTrackedTotal: Int
+    let isAutoTracking: Bool
     
     var displayDuration: String {
-        if let stats = stats {
+        // Prefer auto-tracked data if available
+        if autoTrackedTotal > 0 {
+            let hours = autoTrackedTotal / 3600
+            let minutes = (autoTrackedTotal % 3600) / 60
+            if hours > 0 {
+                return "\(hours)h \(minutes)m"
+            } else {
+                return "\(minutes)m"
+            }
+        } else if let stats = stats {
             return stats.formattedTotalDuration
         }
         return formatDuration(localTotal)
+    }
+    
+    var isAutoTracked: Bool {
+        isAutoTracking && autoTrackedTotal > 0
     }
     
     var body: some View {
         VStack(spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Today's Screen Time")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text("Today's Screen Time")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        
+                        if isAutoTracked {
+                            Text("Auto")
+                                .font(.caption2)
+                                .fontWeight(.medium)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.2))
+                                .foregroundColor(.green)
+                                .cornerRadius(4)
+                        }
+                    }
                     
                     Text(displayDuration)
                         .font(.system(size: 42, weight: .bold, design: .rounded))
@@ -93,9 +240,9 @@ struct TodaySummaryCard: View {
                 
                 Spacer()
                 
-                Image(systemName: "clock.fill")
+                Image(systemName: isAutoTracked ? "clock.badge.checkmark" : "clock.fill")
                     .font(.system(size: 40))
-                    .foregroundStyle(.blue.opacity(0.3))
+                    .foregroundStyle(isAutoTracked ? .green.opacity(0.3) : .blue.opacity(0.3))
             }
             
             if let stats = stats {
